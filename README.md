@@ -121,11 +121,11 @@ Problemas identificados lendo o código **antes** de escrever a skill (linhas re
 
 ### Resumo dos relatórios de auditoria
 
-Os relatórios foram produzidos por **análise estática manual seguindo o catálogo da skill**, não pela execução do comando `/refactor-arch` (ver Pendências).
+O relatório do **projeto 1** é a saída **real** da Fase 2 de `claude -p "/refactor-arch"` (execução não interativa, parou na confirmação). Os relatórios dos projetos 2 e 3 foram produzidos por **análise estática manual seguindo o catálogo da skill**, não pela execução do comando (ver Pendências).
 
 | Projeto | CRITICAL | HIGH | MEDIUM | LOW | Total |
 |---|---|---|---|---|---|
-| 1 `code-smells-project` | 5 | 4 | 3 | 3 | 15 |
+| 1 `code-smells-project` | 5 | 5 | 5 | 3 | 18 |
 | 2 `ecommerce-api-legacy` | 3 | 4 | 3 | 2 | 12 |
 | 3 `task-manager-api` | 2 | 3 | 4 | 3 | 12 |
 
@@ -204,6 +204,21 @@ Valide chamando os endpoints (README de cada projeto lista as rotas) e comparand
 
 ## Pendências
 
-- Executar `claude "/refactor-arch"` de verdade nos 3 projetos e substituir os relatórios por saídas reais da Fase 2.
-- Subir cada aplicação e validar boot e endpoints; anexar logs/screenshots.
+- Executar `claude "/refactor-arch"` de verdade nos projetos 2 e 3 (o projeto 1 já teve a Fase 2 executada de verdade) e substituir os relatórios por saídas reais da Fase 2; a Fase 3 gerada pela skill ainda não foi executada em nenhum.
+- Anexar logs/screenshots (boot e endpoints já foram verificados por comparação com o original, ver 'Verificação em execução').
 - Autenticação/autorização das rotas administrativas (projetos 2 e 3) foi **recomendada, não implementada**, para não mudar o contrato.
+
+## Verificação em execução
+
+O que foi realmente executado (Python 3.12, Node 24, SQLite):
+
+| Verificação | Resultado |
+|---|---|
+| Comparação original x refatorado, projeto 1 (38 requisições) | Mesmos status/formato/valores, exceto mudanças deliberadas. Achou e corrigiu 1 regressão (PUT /produtos validava categoria) |
+| Comparação original x refatorado, projeto 2 (13 requisições) | Mesmos status/formato; diferem só ordem do relatório, mensagem e cascata do DELETE (deliberadas) |
+| Comparação original x refatorado, projeto 3 (47 requisições) | Idênticos (ignorando timestamps, hash de senha e token) |
+| `py_compile` / `node --check` | Passam nos 67 arquivos |
+| 3 cópias da skill | Idênticas (`diff -r`) |
+| `claude -p "/refactor-arch"` no projeto 1 original | Fases 1–2 executadas: 18 findings (5 CRITICAL, 5 HIGH, 5 MEDIUM, 3 LOW), formato do template, pausa em `[y/n]`, nenhum arquivo do projeto alterado |
+| Fase 3 gerada pela skill | **Não executada** (a refatoração commitada foi aplicada à parte) |
+| Projetos 2 e 3 com a skill | **Não executados** |
