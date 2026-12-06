@@ -125,9 +125,9 @@ Os relatórios foram produzidos por **análise estática manual seguindo o catá
 
 | Projeto | CRITICAL | HIGH | MEDIUM | LOW | Total |
 |---|---|---|---|---|---|
-| 1 `code-smells-project` | 5 | 4 | 4 | 3 | 16 |
-| 2 `ecommerce-api-legacy` | 3 | 4 | 5 | 2 | 14 |
-| 3 `task-manager-api` | 2 | 3 | 5 | 3 | 13 |
+| 1 `code-smells-project` | 5 | 4 | 3 | 3 | 15 |
+| 2 `ecommerce-api-legacy` | 3 | 4 | 3 | 2 | 12 |
+| 3 `task-manager-api` | 2 | 3 | 4 | 3 | 12 |
 
 ### Antes / depois da estrutura
 
