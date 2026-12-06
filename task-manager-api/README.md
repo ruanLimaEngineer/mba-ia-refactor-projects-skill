@@ -37,3 +37,7 @@ utils/helpers.py          # utilitários (utcnow, parse_date, ...)
 - O token do login deixou de ser `fake-jwt-token-<id>` e passa a ser assinado (itsdangerous). Nenhuma rota valida o token ainda: autenticação/autorização das rotas continua pendente (ver relatório de auditoria).
 - Entradas com tipo inválido (ex.: `priority` texto, filtros numéricos inválidos) respondem 400 em vez de 500.
 - Credenciais de SMTP, `SECRET_KEY` e modo debug vêm de variáveis de ambiente.
+
+## Verificação em execução
+
+Subi a versão **original** (commit `6d1ce62`, porta 5103) e a refatorada (porta 5104), cada uma com o seu banco populado por `seed.py`, e chamei 47 requisições cobrindo todas as rotas de tarefas, usuários, login, relatórios e categorias (sucesso, validação e inexistência). Status, formato e valores foram **idênticos** em todas, ignorando apenas timestamps, o hash de senha (que não é mais devolvido) e o token do login (agora assinado). `py_compile` passa em todos os arquivos. Não há testes automatizados.

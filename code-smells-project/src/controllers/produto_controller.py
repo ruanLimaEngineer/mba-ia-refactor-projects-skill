@@ -23,7 +23,8 @@ def _numero(dados, campo, rotulo):
     return valor
 
 
-def _validar_produto(dados):
+def _validar_produto(dados, estrito=True):
+    """estrito=False replica o PUT original: sem validação de tamanho do nome nem de categoria."""
     for campo, mensagem in (("nome", "Nome é obrigatório"), ("preco", "Preço é obrigatório"),
                             ("estoque", "Estoque é obrigatório")):
         if campo not in dados:
@@ -39,6 +40,8 @@ def _validar_produto(dados):
         raise AppError("Preço não pode ser negativo")
     if estoque < 0:
         raise AppError("Estoque não pode ser negativo")
+    if not estrito:
+        return nome, descricao, preco, estoque, categoria
     if not isinstance(nome, str) or len(nome) < Settings.NOME_PRODUTO_MIN:
         raise AppError("Nome muito curto")
     if len(nome) > Settings.NOME_PRODUTO_MAX:
@@ -71,7 +74,7 @@ def criar_produto():
 def atualizar_produto(id):
     if not produto_model.buscar_por_id(id):
         raise NotFoundError("Produto não encontrado")
-    nome, descricao, preco, estoque, categoria = _validar_produto(_corpo_json())
+    nome, descricao, preco, estoque, categoria = _validar_produto(_corpo_json(), estrito=False)
     produto_model.atualizar(id, nome, descricao, preco, estoque, categoria)
     return jsonify({"sucesso": True, "mensagem": "Produto atualizado"}), 200
 

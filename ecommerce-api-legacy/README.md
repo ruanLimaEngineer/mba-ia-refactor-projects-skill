@@ -41,3 +41,7 @@ src/
 - Senhas passam a ser guardadas com scrypt + salt; o número do cartão não é mais logado por completo.
 - O relatório financeiro devolve os cursos em ordem de `id` (antes a ordem dependia da ordem de callbacks).
 - Chaves e senhas deixaram de ficar no código e vêm de variáveis de ambiente.
+
+## Verificação em execução
+
+Subi a versão **original** (commit `6d1ce62`, porta 3101) e a refatorada (porta 3102) e chamei 13 requisições: checkout aprovado, recusado, sem senha, e-mail repetido, curso inexistente, corpo vazio ou incompleto, relatório, `DELETE` de usuário existente e inexistente e rota inexistente. Mesmos status e formato em todas. As diferenças de valores são só as deliberadas acima: ordem do relatório (no original dependia dos callbacks), a mensagem do `DELETE` e a remoção em cascata (o original deixava o aluno "Unknown" no relatório). `node --check` passa em todos os arquivos. Não há testes automatizados.

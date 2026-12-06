@@ -36,4 +36,9 @@ src/
 - As respostas de usuários não incluem mais o campo `senha`; `/health` não expõe mais chave secreta, caminho do banco nem flag de debug.
 - `/admin/query` (execução de SQL arbitrário) foi removida; `/admin/reset-db` só existe com `ENABLE_ADMIN_ENDPOINTS=true`.
 - Senhas passam a ser guardadas com hash; bancos antigos com senha em texto puro continuam aceitos no login.
-- Corpo com tipos inválidos (ex.: `preco` como texto) agora responde 400 em vez de 500; `PUT /produtos/<id>` aplica as mesmas validações do `POST`.
+- Corpo com tipos inválidos (ex.: `preco` como texto) agora responde 400 em vez de 500; `PUT /produtos/<id>` continua sem validar categoria nem tamanho do nome, como no original (corrigido após a verificação em execução: a refatoração tinha passado a validar).
+
+## Verificação em execução
+
+Subi a versão **original** (commit `6d1ce62`) e a refatorada lado a lado (portas 5101/5102, bancos separados) e chamei 38 requisições cobrindo todas as rotas, com casos de sucesso, validação e inexistência. Resultado: mesmos status e mesmo formato em todas, e mesmos valores, exceto as mudanças deliberadas acima (`/health` sem segredo, senha fora de `/usuarios`, `/admin/query` removido, `preco` inválido 500→400).
+A comparação achou **uma regressão**, já corrigida: o `PUT /produtos/<id>` tinha passado a validar a categoria. `py_compile` passa em todos os arquivos. Não há testes automatizados.
