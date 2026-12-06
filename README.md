@@ -1,401 +1,180 @@
-# Criação de Skills — Refatoração Arquitetural Automatizada
+# Refatoração arquitetural automatizada com a skill `refactor-arch`
 
-Ao longo do curso você aprendeu o que são Skills e como elas permitem que um agente de IA atue como um especialista em tarefas específicas. Agora imagine o seguinte cenário: você herdou 3 projetos legados com problemas de arquitetura, segurança e qualidade de código. Revisar e corrigir tudo manualmente levaria dias.
+Desafio: criar uma **Skill** (Claude Code) que analisa, audita e refatora qualquer projeto backend para o padrão **MVC**, e provar que ela é agnóstica de tecnologia aplicando-a a três projetos legados:
 
-Neste desafio, você vai criar uma Skill que automatiza esse processo — analisando, auditando e refatorando qualquer projeto para o padrão MVC, independente da tecnologia.
+| # | Projeto | Stack |
+|---|---|---|
+| 1 | `code-smells-project/` | Python / Flask 3.1.1 (API de E-commerce) |
+| 2 | `ecommerce-api-legacy/` | Node.js / Express 4 (LMS API com checkout) |
+| 3 | `task-manager-api/` | Python / Flask 3.0 + SQLAlchemy (Task Manager, já em camadas) |
 
-## Objetivo
+A skill vive em `.claude/skills/refactor-arch/` (uma cópia idêntica em cada projeto).
 
-Você deve entregar uma Skill capaz de:
+> **Status honesto:** a skill, a análise manual e as refatorações dos 3 projetos estão escritas e commitadas. A **execução real** de `claude "/refactor-arch"` e a **validação em execução** (boot + chamadas aos endpoints, screenshots/logs) **ainda não foram feitas**: a refatoração foi aplicada seguindo o playbook da skill e só passou por checagem de sintaxe. Veja "Pendências" ao final.
 
-- Analisar uma codebase detectando linguagem, framework e arquitetura atual
-- Identificar anti-patterns e code smells, classificando por severidade com arquivo e linha exatos
-- Gerar um relatório de auditoria estruturado com todos os achados
-- Refatorar o projeto para o padrão MVC (Model-View-Controller), eliminando os problemas encontrados
-- Validar o resultado garantindo que a aplicação continua funcionando após as mudanças
+---
 
-A skill deve ser agnóstica de tecnologia, funcionando com diferentes linguagens e frameworks.
+## A) Análise Manual
 
-## Contexto
+Problemas identificados lendo o código **antes** de escrever a skill (linhas referem-se aos arquivos originais, antes da refatoração). Cada projeto tem mais de 5 achados, com ao menos 1 CRITICAL/HIGH, 2 MEDIUM e 2 LOW.
 
-### Definição de Severidades
+### Projeto 1: `code-smells-project` (Flask)
 
-Para padronizar a sua auditoria e os relatórios gerados pela IA, utilize a seguinte escala de classificação baseada em problemas de MVC e SOLID:
+| Sev. | Problema | Onde | Por que importa |
+|---|---|---|---|
+| CRITICAL | SQL Injection por concatenação de strings em todas as queries | `models.py:28,48-50,58-61,68,92,109-111,126-129,140,148-166,174,188,220,279-281,289-297` | Qualquer cliente lê/altera/apaga o banco (ex.: login com `' OR '1'='1`) |
+| CRITICAL | `SECRET_KEY` hardcoded e devolvida pelo `/health` | `app.py:7`, `controllers.py:285-289` | Vazamento de segredo pela própria API |
+| CRITICAL | Endpoints `/admin/query` (SQL arbitrário) e `/admin/reset-db` sem autenticação | `app.py:47-78` | Tomada total do sistema |
+| CRITICAL | Senhas em texto puro (seed, banco) e devolvidas em listagens | `database.py:75-83`, `models.py:83,99,109-111` | Comprometimento de contas |
+| CRITICAL | `models.py` é um God Module (4 domínios + relatório) e `app.py` mistura rotas com SQL de admin | `models.py:1-314`, `app.py:1-88` | Impossível testar isolado |
+| HIGH | Regra de negócio dentro do model/controller (total do pedido, desconto, notificações por `print`) | `models.py:133-169,256-262`, `controllers.py:208-210,247-250` | Regra duplicada e sem teste |
+| HIGH | Conexão global mutável `db_connection` | `database.py:4-10` | Estado compartilhado entre requisições |
+| HIGH | Pedido sem transação/rollback e estoque verificado antes de gravar (check-then-act) | `models.py:133-169` | Dados inconsistentes, venda acima do estoque |
+| HIGH | `debug=True` fixo | `app.py:8,88` | Console de debug exposto |
+| MEDIUM | N+1 ao listar pedidos (cursores aninhados) | `models.py:171-233` | 1 + N + M consultas por requisição |
+| MEDIUM | `try/except` repetido em todo controller, devolvendo `str(e)` | `controllers.py` (todas as funções) | Vazamento de detalhes e respostas inconsistentes |
+| MEDIUM | Validação de tipo ausente (`preco < 0` com string vira 500) | `controllers.py:43-50,87-90,118-121` | 500 no lugar de 400 |
+| LOW | `print` como log | `controllers.py:8,57,106,161,179,208-210,248-250` | Sem nível, formato ou controle |
+| LOW | Magic numbers/listas inline (faixas de desconto, status, categorias) | `models.py:256-262`, `controllers.py:52,242` | Difícil de manter |
+| LOW | Imports sem uso e `id` sombreando builtin | `models.py:2`, `database.py:2`, `controllers.py:14,24,64,98` | Legibilidade |
 
-- **CRITICAL:** Falhas graves de arquitetura ou segurança que impedem o funcionamento correto, expõem dados sensíveis (ex: credenciais hardcoded, SQL Injection) ou violam completamente a separação de responsabilidades (ex: "God Class" contendo banco de dados, lógicas complexas e roteamento no mesmo arquivo).
-- **HIGH:** Fortes violações do padrão MVC ou princípios SOLID que dificultam muito a manutenção e testes (ex: lógicas de negócio pesadas presas dentro de Controllers, forte acoplamento sem Injeção de Dependência, ou uso de estado global mutável em toda a aplicação).
-- **MEDIUM:** Problemas de padronização, duplicação de código ou gargalos de performance moderada (ex: Queries N+1 no banco de dados, uso inadequado de middlewares, validações ausentes nas rotas).
-- **LOW:** Melhorias de legibilidade, nomenclatura de variáveis ruins, ou "magic numbers" soltos pelo código.
+### Projeto 2: `ecommerce-api-legacy` (Express)
 
-### Exemplo de Uso no CLI
+| Sev. | Problema | Onde | Por que importa |
+|---|---|---|---|
+| CRITICAL | Credenciais e chave de gateway live hardcoded (`pk_live_...`, senha do banco) e a chave é escrita no log | `src/utils.js:1-7`, `src/AppManager.js:45` | Vazamento por repositório e logs |
+| CRITICAL | "Criptografia" caseira (`badCrypto`, base64 truncado) e senha padrão `123456` | `src/utils.js:17-23`, `src/AppManager.js:68` | Senhas triviais de quebrar |
+| CRITICAL | God Class `AppManager`: banco, seed, rotas, pagamento e regras num só lugar | `src/AppManager.js:4-141` | Nada testável isoladamente |
+| HIGH | Fluxo de checkout (decisão de pagamento, matrícula, auditoria) dentro do handler da rota | `src/AppManager.js:28-78` | Regra presa à camada HTTP |
+| HIGH | Estado global mutável (`globalCache`, `totalRevenue`) | `src/utils.js:9-25` | Estado oculto e compartilhado |
+| HIGH | Sem transação; usuário é criado antes do pagamento e o `DELETE` deixa órfãos | `src/AppManager.js:50-62,66-72,131-137` | Dados "sujos" |
+| HIGH | Relatório financeiro e exclusão de usuário sem autenticação | `src/AppManager.js:80,131` | Dados financeiros expostos |
+| MEDIUM | N+1 em callbacks aninhados no relatório | `src/AppManager.js:80-129` | Latência cresce com o volume |
+| MEDIUM | Erros ignorados nos callbacks | `src/AppManager.js:57,92,104,106,133-136` | Falhas silenciosas |
+| MEDIUM | Callbacks aninhados no lugar de `async/await` (API de estilo obsoleto) | `src/AppManager.js:37-77` | Difícil de ler e propagar erro |
+| LOW | Números mágicos e strings mágicas (`"4"`, `'PAID'`, 10000 iterações) | `src/AppManager.js:46`, `src/utils.js:19-22` | Intenção obscura |
+| LOW | Nomes crípticos (`u`, `e`, `p`, `cid`, `cc`) e variável sem uso | `src/AppManager.js:29-33`, `src/utils.js:10` | Legibilidade |
 
-```bash
-# Executar a skill no projeto com problemas
-cd code-smells-project
-claude "/refactor-arch"
-```
+### Projeto 3: `task-manager-api` (Flask + SQLAlchemy, em camadas)
 
-```
-================================
-PHASE 1: PROJECT ANALYSIS
-================================
-Language:      Python
-Framework:      Flask 3.1.1
-Dependencies:  flask-cors
-Domain:        E-commerce API (produtos, pedidos, usuários)
-Architecture:  Monolítica — tudo em 4 arquivos, sem separação de camadas
-Source files:  4 files analyzed
-DB tables:     produtos, usuarios, pedidos, itens_pedido
-================================
-```
+| Sev. | Problema | Onde | Por que importa |
+|---|---|---|---|
+| CRITICAL | Senhas com MD5 e hash devolvido nas respostas (`to_dict`) | `models/user.py:21,29,32`, `routes/user_routes.py:85,209` | Hash exposto e fraco |
+| CRITICAL | `SECRET_KEY` e credenciais SMTP hardcoded | `app.py:13`, `services/notification_service.py:9-10` | Vazamento de segredos |
+| HIGH | Rotas gordas: validação, regra e serialização dentro das rotas | `routes/task_routes.py:11-299`, `routes/report_routes.py:12-155` | A camada de rotas virou controller + model |
+| HIGH | Token falso (`fake-jwt-token-<id>`) e nenhuma rota autorizada (qualquer um vira `admin`) | `routes/user_routes.py:119-122,207-211` | Sem autenticação real |
+| HIGH | `debug=True` com `host=0.0.0.0` | `app.py:34` | Console de debug exposto |
+| MEDIUM | N+1 (usuário/categoria por tarefa, `len(u.tasks)`, relatório por usuário) | `routes/task_routes.py:41-57`, `routes/user_routes.py:22`, `routes/report_routes.py:55-68,163` | Escala mal |
+| MEDIUM | Regra "tarefa atrasada" copiada em 6 lugares (existe `Task.is_overdue` sem uso) | `routes/task_routes.py:30-39,71-80,284-287`, `user_routes.py:171-180`, `report_routes.py:33-43,132-135` | Correção em um lugar esquece os outros |
+| MEDIUM | `except:` genérico sem tratamento centralizado | `routes/task_routes.py:62,138,204,236`, `user_routes.py:130,149`, `report_routes.py:186,207,221` | Erros engolidos |
+| MEDIUM | APIs deprecated: `datetime.utcnow()` e `Query.get()` | `models/*.py`, `routes/*.py`, `utils/helpers.py:38` | Quebram em upgrades |
+| LOW | `print` como log | `routes/task_routes.py:149,153,219,234`, `services/notification_service.py:21,24` | Sem níveis |
+| LOW | Números mágicos (3, 200, 1-5, 4, 7) | `routes/task_routes.py:96-114`, `user_routes.py:64`, `report_routes.py:45` | Difícil de manter |
+| LOW | Imports e dependências sem uso (`os, sys, json`, `marshmallow`, `requests`) e `process_task_data` morto | `app.py:7`, `routes/*.py`, `utils/helpers.py:57-108`, `requirements.txt` | Ruído |
 
-```
-================================
-ARCHITECTURE AUDIT REPORT
-================================
-Project: code-smells-project
-Stack:   Python + Flask
-Files:   4 analyzed | ~800 lines of code
+---
 
-## Summary
-CRITICAL: 4 | HIGH: 5 | MEDIUM: 2 | LOW: 3
+## B) Construção da Skill
 
-## Findings
-
-### [CRITICAL] God Class / God Method
-File: models.py:1-350
-Description: Arquivo único contém toda lógica de negócio, queries SQL, validação e formatação para 4 domínios diferentes.
-Impact: Impossível testar em isolamento, qualquer mudança afeta tudo.
-Recommendation: Separar em models e controllers por domínio.
-
-### [CRITICAL] Hardcoded Credentials
-File: app.py:8
-Description: SECRET_KEY hardcoded como 'minha-chave-super-secreta-123'
-...
-
-================================
-Total: 14 findings
-================================
-
-Phase 2 complete. Proceed with refactoring (Phase 3)? [y/n]
-> y
-```
+### Estrutura
 
 ```
-[... refatoração executada ...]
-
-================================
-PHASE 3: REFACTORING COMPLETE
-================================
-## New Project Structure
-src/
-├── config/settings.py
-├── models/
-│   ├── produto_model.py
-│   └── usuario_model.py
-├── views/
-│   └── routes.py
-├── controllers/
-│   ├── produto_controller.py
-│   └── pedido_controller.py
-├── middlewares/error_handler.py
-└── app.py (composition root)
-
-## Validation
-  ✓ Application boots without errors
-  ✓ All endpoints respond correctly
-  ✓ Zero anti-patterns remaining
-================================
+.claude/skills/refactor-arch/
+├── SKILL.md                      # as 3 fases + princípios (o "prompt" da skill)
+└── references/
+    ├── project-analysis.md       # heurísticas de linguagem, framework, banco, domínio, arquitetura
+    ├── anti-patterns-catalog.md  # 19 anti-patterns (AP-01..AP-19) com sinais de detecção e severidade
+    ├── report-template.md        # formato do relatório de auditoria (Fase 2)
+    ├── mvc-guidelines.md         # camadas, responsabilidades e regra de dependência do MVC alvo
+    └── refactoring-playbook.md   # 18 padrões antes/depois (P-01..P-18)
 ```
 
-## Tecnologias obrigatórias
+### Decisões de design
 
-- **Ferramenta:** uma das três opções abaixo (não são aceitas outras ferramentas):
-  - Claude Code
-  - Gemini CLI
-  - OpenAI Codex
-- **Recurso:** Custom Skills (ou o equivalente na ferramenta escolhida)
-- **Formato dos arquivos de referência:** Markdown
-- **Projetos-alvo:** Python/Flask (2 projetos) e Node.js/Express (1 projeto) (fornecidos no repositório base)
+- **SKILL.md enxuto, conhecimento nas referências.** O SKILL.md diz *o que fazer em cada fase* e *qual referência ler quando* (carregamento sob demanda). O conhecimento de domínio (heurísticas, catálogo, template, guidelines, playbook) fica em arquivos separados, cobrindo as 5 áreas exigidas.
+- **Três fases com portões.** Fase 1 só lê; Fase 2 só escreve o relatório e **pausa** com `Proceed with refactoring (Phase 3)? [y/n]`; a Fase 3 só roda com "y" explícito.
+- **Validação sem autoengano.** A Fase 3 registra o contrato de rotas *antes* de editar, sobe a aplicação, chama todos os endpoints e proíbe marcar ✓ sem executar o passo correspondente.
+- **Preservar o contrato.** Rotas, status e formato dos payloads não mudam; qualquer mudança inevitável (ex.: parar de devolver senha) entra numa seção "Behavior changes".
 
-> **Nota sobre a ferramenta:** Os exemplos deste documento usam o Claude Code (`.claude/skills/`) como referência, pois é a ferramenta utilizada no curso. Se você optar por Gemini CLI ou Codex, adapte o nome da pasta e o comando de invocação conforme a convenção dela — o conceito de skill e a estrutura interna (SKILL.md + arquivos de referência) permanecem os mesmos.
+### Anti-patterns do catálogo e por quê
 
-## Requisitos
+19 itens, distribuídos por severidade: CRITICAL (segredos hardcoded, SQL Injection, endpoints admin perigosos, senhas fracas/expostas, God Class), HIGH (lógica na camada errada, estado global/acoplamento, falta de transação, config insegura, auth falsa), MEDIUM (N+1, duplicação, error handling, validação, APIs deprecated), LOW (logging, magic numbers, nomes/imports mortos). Foram escolhidos porque aparecem nos três projetos e porque cada um tem **sinais de detecção acionáveis** (ex.: "`execute`/`.get` dentro de `for`", "cursores aninhados `cursor2`/`cursor3`", "string começando por `pk_live_`") em vez de descrições vagas. O AP-15 traz uma **tabela de APIs deprecated** com o equivalente moderno (Python, SQLAlchemy, Flask, Node, Express, Java, PHP).
 
-### 1. Análise Manual dos Projetos
+### Como garanti que é agnóstica de tecnologia
 
-Antes de criar a skill, você deve entender os problemas que ela vai resolver.
+1. Os sinais de detecção são descritos por **responsabilidade** (rota, controller, acesso a dados, config) e por padrões de texto, não por framework.
+2. `project-analysis.md` traz tabelas de detecção para 8+ linguagens e 10+ frameworks, e classifica a arquitetura como monolítica, camadas parciais ou MVC organizado.
+3. O playbook mostra cada transformação em **Python e em JavaScript**, e instrui a "traduzir para a stack detectada".
+4. `mvc-guidelines.md` define a regra de dependência uma vez e dá layouts de referência para Flask e Express, além de um roteiro para projetos que já têm camadas.
+5. A skill é copiável: não referencia nenhum caminho nem nome do projeto 1.
 
-**Tarefas:**
+### Desafios e como foram resolvidos
 
-- Analisar o projeto `code-smells-project/` (Python/Flask — API de E-commerce)
-- Analisar o projeto `ecommerce-api-legacy/` (Node.js/Express — LMS API com fluxo de checkout)
-- Analisar o projeto `task-manager-api/` (Python/Flask — API de Task Manager)
+- **Projeto já em camadas (3).** Em vez de recriar tudo, a skill diferencia "monolito" de "camadas parciais" e, no segundo caso, foca em criar controllers, mover lógica das rotas, centralizar erros/config e corrigir fronteiras (ex.: `to_dict` vazando senha).
+- **Mudança de contrato vs. segurança.** Remover `senha` das respostas e a rota de SQL arbitrário quebra "comportamento idêntico". Decisão: segurança vence, mas toda mudança é listada.
+- **Autenticação inexistente.** Exigir token em rotas que hoje são abertas mudaria o contrato; o playbook (P-14) manda registrar como recomendação quando o projeto não tem auth.
+- **Um único driver SQLite no Node.** Transações em uma única conexão se intercalam; a refatoração do projeto 2 serializa transações com uma fila (`Database.transaction`).
 
-Para cada projeto, identificar e documentar no mínimo 5 problemas, incluindo pelo menos:
+---
 
-- 1 de severidade CRITICAL ou HIGH
-- 2 de severidade MEDIUM
-- 2 de severidade LOW
+## C) Resultados
 
-Documentar os achados na seção "Análise Manual" do seu `README.md`
+### Resumo dos relatórios de auditoria
 
-> **Dica:** Não precisa encontrar todos os problemas — foque nos que têm maior impacto arquitetural. Use os projetos como insumo para entender quais padrões sua skill precisa detectar.
+Os relatórios foram produzidos por **análise estática manual seguindo o catálogo da skill**, não pela execução do comando `/refactor-arch` (ver Pendências).
 
-> **Por que 3 projetos?** Dois são Python/Flask (com níveis de organização diferentes) e um é Node.js/Express. Sua skill precisa funcionar nos 3 para provar que é verdadeiramente agnóstica de tecnologia — lidando tanto com código completamente desestruturado quanto com projetos que já possuem alguma separação de camadas.
+| Projeto | CRITICAL | HIGH | MEDIUM | LOW | Total |
+|---|---|---|---|---|---|
+| 1 `code-smells-project` | 5 | 4 | 4 | 3 | 16 |
+| 2 `ecommerce-api-legacy` | 3 | 4 | 5 | 2 | 14 |
+| 3 `task-manager-api` | 2 | 3 | 5 | 3 | 13 |
 
-### 2. Criação da Skill
+### Antes / depois da estrutura
 
-Agora que você conhece os problemas, crie uma skill que os detecte, gere um relatório de auditoria e corrija automaticamente.
-
-**Tarefas:**
-
-Criar a skill dentro do projeto `code-smells-project/` e implementar o SKILL.md com 3 fases sequenciais:
-
-- **Fase 1 — Análise:** Detectar stack, mapear arquitetura atual, imprimir resumo
-- **Fase 2 — Auditoria:** Cruzar código contra catálogo de anti-patterns, gerar relatório, pedir confirmação
-- **Fase 3 — Refatoração:** Reestruturar para o padrão MVC, validar que funciona
-
-Criar arquivos de referência em Markdown que forneçam à skill o conhecimento necessário para executar as 3 fases. Os arquivos devem cobrir **obrigatoriamente** as seguintes áreas de conhecimento:
-
-| Área de conhecimento | O que deve conter |
-|---|---|
-| Análise de projeto | Heurísticas para detecção de linguagem, framework, banco de dados e mapeamento de arquitetura |
-| Catálogo de anti-patterns | Anti-patterns com sinais de detecção e classificação de severidade |
-| Template de relatório | Formato padronizado do relatório de auditoria (Fase 2) |
-| Guidelines de arquitetura | Regras do padrão MVC alvo (camadas Models, Views/Routes e Controllers, responsabilidades de cada uma) |
-| Playbook de refatoração | Padrões concretos de transformação para cada anti-pattern (com exemplos de código) |
-
-> **Nota:** Você tem liberdade para organizar os arquivos de referência como preferir — pode usar os nomes e a quantidade de arquivos que fizer sentido para sua skill. O importante é que todas as 5 áreas de conhecimento estejam cobertas. O nome da skill (`refactor-arch`) e o arquivo `SKILL.md` são obrigatórios e não devem ser alterados. O path da skill segue a convenção da ferramenta escolhida (no Claude Code, por exemplo, é `.claude/skills/refactor-arch/`).
-
-**Requisitos da skill:**
-
-- Deve ser agnóstica de tecnologia — deve funcionar corretamente nos 3 projetos fornecidos, independente da stack ou nível de organização
-- O catálogo de anti-patterns deve conter no mínimo 8 anti-patterns com severidade distribuída (CRITICAL, HIGH, MEDIUM, LOW)
-- O catálogo deve incluir detecção de APIs deprecated — identificar uso de APIs obsoletas e recomendar o equivalente moderno
-- O playbook deve ter no mínimo 8 padrões de transformação com exemplos de código antes/depois
-- A Fase 2 deve pausar e pedir confirmação antes de modificar qualquer arquivo
-- A Fase 3 deve validar o resultado (boot da aplicação + endpoints funcionando)
-
-### 3. Execução da Skill
-
-Execute sua skill nos 3 projetos e valide que ela funciona em todas as stacks.
-
-#### Projeto 1 — code-smells-project (Python/Flask)
-
-Invocar a skill no Claude Code:
-
-```bash
-claude "/refactor-arch"
-```
-
-> **Nota:** O comando acima é o exemplo com Claude Code. Se você estiver usando Gemini CLI ou Codex, utilize o comando equivalente para invocar uma skill na sua ferramenta.
-
-- Verificar que a Fase 1 detecta corretamente a stack e imprime o resumo
-- Verificar que a Fase 2 encontra no mínimo 5 dos problemas documentados na sua análise manual
-- Confirmar a execução da Fase 3
-- Verificar que a Fase 3:
-  - Cria a estrutura de diretórios baseada em MVC
-  - A aplicação inicia sem erros
-  - Os endpoints originais continuam respondendo
-- Salvar o relatório de auditoria (output da Fase 2) em `reports/audit-project-1.md`
-- Commitar o código refatorado do projeto no repositório
-
-#### Projeto 2 — ecommerce-api-legacy (Node.js/Express)
-
-Prove que sua skill é reutilizável em outro projeto de backend, mas com stack diferente.
-
-- Copiar a pasta `.claude/skills/refactor-arch/` para dentro de `ecommerce-api-legacy/`
-- Invocar a skill:
-
-```bash
-cd ../ecommerce-api-legacy
-claude "/refactor-arch"
-```
-
-- Verificar que as 3 fases executam corretamente neste projeto
-- Salvar o relatório em `reports/audit-project-2.md`
-- Commitar o código refatorado do projeto no repositório
-
-#### Projeto 3 — task-manager-api (Python/Flask)
-
-Agora o teste com um projeto Python/Flask que já possui alguma organização de camadas (models, routes, services, utils).
-
-- Copiar a pasta `.claude/skills/refactor-arch/` para dentro de `task-manager-api/`
-- Invocar a skill:
-
-```bash
-cd ../task-manager-api
-claude "/refactor-arch"
-```
-
-- Verificar que:
-  - A Fase 1 detecta corretamente Python/Flask como stack e identifica o domínio de Task Manager
-  - A Fase 2 identifica problemas mesmo em um projeto parcialmente organizado
-  - A Fase 3 melhora a estrutura sem quebrar a aplicação (todos os endpoints devem continuar respondendo)
-- Salvar o relatório em `reports/audit-project-3.md`
-- Commitar o código refatorado do projeto no repositório
-
-> **Nota:** Este projeto já possui alguma separação de camadas, mas isso não significa que a arquitetura está adequada. A skill deve identificar tanto problemas de código (segurança, performance, qualidade) quanto oportunidades de melhoria arquitetural. Se houver mudanças estruturais necessárias, a skill deve propô-las e executá-las.
-
-#### Validação
-
-Para cada projeto refatorado, valide o seguinte checklist:
-
-```markdown
-## Checklist de Validação
-
-### Fase 1 — Análise
-- [ ] Linguagem detectada corretamente
-- [ ] Framework detectado corretamente
-- [ ] Domínio da aplicação descrito corretamente
-- [ ] Número de arquivos analisados condiz com a realidade
-
-### Fase 2 — Auditoria
-- [ ] Relatório segue o template definido nos arquivos de referência
-- [ ] Cada finding tem arquivo e linhas exatos
-- [ ] Findings ordenados por severidade (CRITICAL → LOW)
-- [ ] Mínimo de 5 findings identificados
-- [ ] Detecção de APIs deprecated incluída (se aplicável)
-- [ ] Skill pausa e pede confirmação antes da Fase 3
-
-### Fase 3 — Refatoração
-- [ ] Estrutura de diretórios segue padrão MVC
-- [ ] Configuração extraída para módulo de config (sem hardcoded)
-- [ ] Models criados para abstrair dados
-- [ ] Views/Routes separadas para visualização ou roteamento
-- [ ] Controllers concentram o fluxo da aplicação
-- [ ] Error handling centralizado
-- [ ] Entry point claro
-- [ ] Aplicação inicia sem erros
-- [ ] Endpoints originais respondem corretamente
-```
-
-> **Dica:** Se a skill não detectou problemas suficientes ou a refatoração falhou, ajuste os arquivos de referência e execute novamente. É normal precisar de 2-4 iterações.
-
-## Entregável
-
-Repositório público no GitHub (fork do repositório base) contendo:
-
-- Skill completa em `.claude/skills/refactor-arch/` (dentro dos 3 projetos)
-- Código refatorado dos 3 projetos (resultado da execução da Fase 3, commitado no repositório)
-- Relatórios de auditoria em `reports/` (3 arquivos)
-- `README.md` atualizado
-
-### Estrutura do repositório
-
-Faça um fork do repositório base contendo os três projetos com code smells.
-
-> **Nota:** A estrutura abaixo usa Claude Code como exemplo (`.claude/skills/`). Se estiver usando outra ferramenta, adapte os caminhos conforme a convenção dela.
+**Projeto 1.** Antes: `app.py`, `controllers.py`, `models.py`, `database.py`. Depois:
 
 ```
-desafio-skills/
-├── README.md                              # Sua documentação
-│
-├── code-smells-project/                   # Projeto 1 — Python/Flask (API de E-commerce)
-│   ├── .claude/
-│   │   └── skills/
-│   │       └── refactor-arch/             # ← SUA SKILL AQUI
-│   │           ├── SKILL.md
-│   │           └── (arquivos de referência)
-│   ├── app.py
-│   ├── controllers.py
-│   ├── models.py
-│   ├── database.py
-│   └── requirements.txt
-│
-├── ecommerce-api-legacy/                  # Projeto 2 — Node.js/Express (LMS API com checkout)
-│   ├── .claude/
-│   │   └── skills/
-│   │       └── refactor-arch/             # ← CÓPIA DA SKILL
-│   │           └── ...
-│   ├── src/
-│   │   ├── app.js
-│   │   ├── AppManager.js
-│   │   └── utils.js
-│   ├── api.http
-│   └── package.json
-│
-├── task-manager-api/                      # Projeto 3 — Python/Flask (API de Task Manager)
-│   ├── .claude/
-│   │   └── skills/
-│   │       └── refactor-arch/             # ← CÓPIA DA SKILL
-│   │           └── ...
-│   ├── app.py
-│   ├── database.py
-│   ├── seed.py
-│   ├── requirements.txt
-│   ├── models/
-│   ├── routes/
-│   ├── services/
-│   └── utils/
-│
-└── reports/                               # Relatórios gerados
-    ├── audit-project-1.md                 # Saída da Fase 2 no projeto 1
-    ├── audit-project-2.md                 # Saída da Fase 2 no projeto 2
-    └── audit-project-3.md                 # Saída da Fase 2 no projeto 3
+app.py  src/{config,database,models,controllers,views,middlewares}/  src/errors.py
 ```
 
-**O que você vai criar:**
+**Projeto 2.** Antes: `src/app.js`, `src/AppManager.js`, `src/utils.js`. Depois:
 
-- `.claude/skills/refactor-arch/` — A skill completa (SKILL.md + arquivos de referência)
-- Código refatorado dos 3 projetos — resultado da execução da Fase 3, commitado no repositório
-- `reports/audit-project-{1,2,3}.md` — Relatório de auditoria de cada projeto
-- `README.md` — Documentação do seu processo
+```
+src/app.js  src/{config,database,models,services,controllers,views,middlewares}/  src/errors.js
+```
 
-**O que já vem pronto:**
+**Projeto 3.** Antes: `app.py`, `models/`, `routes/`, `services/`, `utils/`. Depois: o mesmo, mais `config/`, `controllers/`, `middlewares/`, `errors.py`, `routes/category_routes.py`; rotas só roteiam, models serializam sem senha, regras de "atrasada" e validações centralizadas.
 
-- `code-smells-project/` — API de E-commerce Python/Flask com code smells intencionais
-- `ecommerce-api-legacy/` — LMS API Node.js/Express (com fluxo de checkout) e problemas de implementação
-- `task-manager-api/` — API de Task Manager Python/Flask com organização parcial e problemas de segurança/qualidade
+### Checklist de validação
 
-> **Dica:** Cada projeto contém problemas intencionais de diferentes severidades (CRITICAL, HIGH, MEDIUM, LOW), incluindo falhas de segurança, violações arquiteturais e problemas de qualidade de código. Parte do desafio é identificá-los por conta própria através da análise manual do código.
+| Item | P1 | P2 | P3 |
+|---|---|---|---|
+| Estrutura de diretórios segue MVC | ✓ | ✓ | ✓ |
+| Configuração extraída (sem hardcoded) | ✓ | ✓ | ✓ |
+| Models abstraem os dados | ✓ | ✓ | ✓ |
+| Views/Routes só roteiam | ✓ | ✓ | ✓ |
+| Controllers concentram o fluxo | ✓ | ✓ | ✓ |
+| Error handling centralizado | ✓ | ✓ | ✓ |
+| Entry point claro | ✓ | ✓ | ✓ |
+| Sintaxe dos arquivos verificada (`py_compile` / `node --check`) | ✓ | ✓ | ✓ |
+| Aplicação inicia sem erros | pendente | pendente | pendente |
+| Endpoints originais respondem corretamente | pendente | pendente | pendente |
+| Fases 1-2 executadas pela skill (`/refactor-arch`) | pendente | pendente | pendente |
 
-### README.md deve conter
+### Observações sobre o comportamento em stacks diferentes
 
-**A) Seção "Análise Manual":**
+Ainda não há observações de execução real. O que foi aprendido ao aplicar o playbook à mão: no Python as correções centrais foram parametrizar queries e centralizar erros; no Node o ganho veio de trocar callbacks por `async/await`, uma query com JOIN no relatório e transações serializadas; no projeto já em camadas o trabalho foi mover lógica e remover duplicação, não criar estrutura.
 
-- Lista dos problemas identificados manualmente em cada projeto
-- Classificação por severidade
-- Justificativa de por que cada problema é relevante
+---
 
-**B) Seção "Construção da Skill":**
+## D) Como Executar
 
-- Decisões de design: como estruturou o SKILL.md e os arquivos de referência
-- Quais anti-patterns incluiu no catálogo e por quê
-- Como garantiu que a skill é agnóstica de tecnologia
-- Desafios encontrados e como resolveu
-
-**C) Seção "Resultados":**
-
-- Resumo dos relatórios de auditoria dos 3 projetos (quantos findings por severidade em cada)
-- Comparação antes/depois da estrutura de cada projeto
-- Checklist de validação preenchido para cada projeto
-- Screenshots ou logs mostrando as aplicações rodando após refatoração
-- Observações sobre como a skill se comportou em stacks diferentes
-
-**D) Seção "Como Executar":**
-
-- Pré-requisitos (a ferramenta escolhida — Claude Code, Gemini CLI ou Codex — instalada e configurada)
-- Comandos para executar a skill em cada projeto
-- Como validar que a refatoração funcionou
-
-### Ordem de execução sugerida
-
-**1. Analisar os projetos manualmente**
-
-Leia o código dos três projetos e documente os problemas encontrados.
-
-**2. Criar a skill**
-
-Escreva o SKILL.md e os arquivos de referência.
-
-**3. Executar nos 3 projetos**
+**Pré-requisitos:** [Claude Code](https://docs.claude.com/en/docs/claude-code) instalado e autenticado; Python 3.10+ (projetos 1 e 3) e Node.js 18+ (projeto 2).
 
 ```bash
 # Projeto 1
 cd code-smells-project
-claude "/refactor-arch"
+claude "/refactor-arch"        # (os projetos já estão refatorados; para repetir, use o histórico do git)
 
 # Projeto 2
 cd ../ecommerce-api-legacy
@@ -406,43 +185,25 @@ cd ../task-manager-api
 claude "/refactor-arch"
 ```
 
-Salve a saída da Fase 2 de cada projeto em `reports/audit-project-{1,2,3}.md`.
+Para repetir a skill do zero em um projeto, volte ao commit original (`git log -- <pasta>`; o primeiro commit do fork contém o código legado) ou use o repositório base.
 
-**4. Iterar**
+**Subir e validar cada projeto refatorado**
 
-Se a skill não detectou problemas suficientes ou a refatoração falhou, ajuste os arquivos de referência e execute novamente. É normal precisar de 2-4 iterações.
+```bash
+# 1
+cd code-smells-project && pip install -r requirements.txt && python app.py      # http://localhost:5000/health
+# 2
+cd ecommerce-api-legacy && npm install && npm start                             # exemplos em api.http (porta 3000)
+# 3
+cd task-manager-api && pip install -r requirements.txt && python seed.py && python app.py   # http://localhost:5000/health
+```
 
-## Critérios de Aceite
+Valide chamando os endpoints (README de cada projeto lista as rotas) e comparando com o comportamento original.
 
-A skill deve atingir os seguintes mínimos em **todos os 3 projetos**:
+**Ordem sugerida:** (1) ler a análise manual; (2) ler a skill; (3) rodar `/refactor-arch` em um projeto; (4) subir e validar; (5) repetir nos outros.
 
-| Critério | Requisito |
-|---|---|
-| Fase 1 detecta stack corretamente | OBRIGATÓRIO (3/3 projetos) |
-| Fase 2 encontra >= 5 findings | OBRIGATÓRIO (3/3 projetos) |
-| Fase 2 inclui pelo menos 1 CRITICAL ou HIGH | OBRIGATÓRIO (3/3 projetos) |
-| Fase 3 aplicação funciona após refatoração | OBRIGATÓRIO (3/3 projetos) |
+## Pendências
 
-**IMPORTANTE:** Todos os critérios devem ser atingidos nos 3 projetos, não apenas em um!
-
-> **Sobre o projeto 3 (task-manager-api):** Este projeto já possui alguma organização. "aplicação funciona" significa que a API inicia sem erros e todos os endpoints continuam respondendo corretamente.
-
-## Referências
-
-- [Claude Code: Skills](https://docs.anthropic.com/en/docs/claude-code/skills) — Documentação oficial sobre como criar e estruturar Skills
-- [Claude Code: Overview](https://docs.anthropic.com/en/docs/claude-code/overview) — Visão geral do Claude Code e suas capacidades
-- [The Complete Guide to Building Skills for Claude (PDF)](https://resources.anthropic.com/hubfs/The-Complete-Guide-to-Building-Skill-for-Claude.pdf) — Guia completo da Anthropic sobre construção de Skills
-- [Equipping Agents for the Real World with Agent Skills](https://claude.com/blog/equipping-agents-for-the-real-world-with-agent-skills) — Blog oficial da Anthropic sobre Agent Skills
-
----
-
-## Dicas Finais
-
-- **Comece pela análise manual** — entender os problemas profundamente é essencial para criar uma skill que os detecte.
-- **O SKILL.md é um prompt** — ele instrui o agente sobre o que fazer, enquanto os arquivos de referência fornecem o conhecimento de domínio.
-- **Seja específico nos sinais de detecção** — "código ruim" não ajuda; "query SQL dentro de loop for" é acionável.
-- **Teste incrementalmente** — não tente criar a skill perfeita de primeira.
-- **A skill deve ser copiável** — se ela só funciona em um projeto específico, está acoplada demais. Teste nos 3 projetos para validar.
-- **Projetos diferentes exigem adaptação** — a Fase 3 de um projeto já parcialmente organizado não vai ter as mesmas transformações de um monolito. Sua skill deve se adaptar ao contexto.
-- **Pedir confirmação na Fase 2 é obrigatório** — o humano deve revisar o relatório antes de qualquer modificação.
-- **Consulte as referências do curso** — revise a documentação oficial da ferramenta escolhida e os materiais das aulas para relembrar a estrutura e anatomia de uma skill.
+- Executar `claude "/refactor-arch"` de verdade nos 3 projetos e substituir os relatórios por saídas reais da Fase 2.
+- Subir cada aplicação e validar boot e endpoints; anexar logs/screenshots.
+- Autenticação/autorização das rotas administrativas (projetos 2 e 3) foi **recomendada, não implementada**, para não mudar o contrato.
