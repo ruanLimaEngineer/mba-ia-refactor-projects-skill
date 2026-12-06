@@ -1,6 +1,6 @@
 # code-smells-project
 
-API de E-commerce em Python/Flask usada como entrada do desafio `refactor-arch`.
+API de E-commerce em Python/Flask, refatorada para MVC com a skill `refactor-arch` (ver `.claude/skills/refactor-arch/`).
 
 ## Como rodar
 
@@ -9,4 +9,31 @@ pip install -r requirements.txt
 python app.py
 ```
 
-A aplicação sobe em `http://localhost:5000`. O banco SQLite (`loja.db`) é criado automaticamente no primeiro boot, já com produtos e usuários de exemplo.
+A aplicação sobe em `http://localhost:5000`. O banco SQLite (`loja.db`) é criado automaticamente no primeiro boot, com produtos e usuários de exemplo (senhas guardadas com hash).
+
+Variáveis de ambiente opcionais (ver `.env.example`): `SECRET_KEY`, `DB_PATH`, `HOST`, `PORT`, `FLASK_DEBUG`, `ENABLE_ADMIN_ENDPOINTS`.
+
+## Estrutura (MVC)
+
+```
+app.py                         # entry point / composition root (create_app)
+src/
+├── config/settings.py         # única camada que lê o ambiente + constantes de negócio
+├── database/connection.py     # conexão por requisição, schema e seed
+├── models/                    # produto_model, usuario_model, pedido_model (SQL parametrizado)
+├── controllers/               # fluxo e validação de cada domínio
+├── views/routes.py            # só roteamento (Blueprint)
+├── middlewares/error_handler.py  # tratamento de erro centralizado
+└── errors.py                  # exceções de domínio (AppError, NotFoundError)
+```
+
+## Endpoints
+
+`GET /`, `GET /health`, `GET|POST /produtos`, `GET /produtos/busca`, `GET|PUT|DELETE /produtos/<id>`, `GET|POST /usuarios`, `GET /usuarios/<id>`, `POST /login`, `GET|POST /pedidos`, `GET /pedidos/usuario/<id>`, `PUT /pedidos/<id>/status`, `GET /relatorios/vendas`.
+
+## Mudanças de comportamento (por segurança)
+
+- As respostas de usuários não incluem mais o campo `senha`; `/health` não expõe mais chave secreta, caminho do banco nem flag de debug.
+- `/admin/query` (execução de SQL arbitrário) foi removida; `/admin/reset-db` só existe com `ENABLE_ADMIN_ENDPOINTS=true`.
+- Senhas passam a ser guardadas com hash; bancos antigos com senha em texto puro continuam aceitos no login.
+- Corpo com tipos inválidos (ex.: `preco` como texto) agora responde 400 em vez de 500; `PUT /produtos/<id>` aplica as mesmas validações do `POST`.
